@@ -87,6 +87,7 @@ anonymously. The installer grants "Log on as a service" and Modify on `%ProgramD
 | Upgrade (service stopped cleanly, databases backed up, settings kept) | 5.0.0-local.4 | Passed |
 | Uninstall and reinstall (jobs, history, settings and roles kept) | 5.0.0-local.5 | Passed |
 | HTTPS with a certificate from `LocalMachine\My` (TLS 1.3, firewall rule, key access for LocalService, Windows sign-in over HTTPS) | 5.0.0-local.6 | Passed |
+| Upgrade with the wizard on a running install without HTTPS: current settings shown, HTTPS turned on with a self-signed certificate made by the setup (30.11.2026) | 5.0.0-local.34 | Passed |
 | Domain account / gMSA | – | Not tested yet: do it on the target server |
 
 ### Upgrade
