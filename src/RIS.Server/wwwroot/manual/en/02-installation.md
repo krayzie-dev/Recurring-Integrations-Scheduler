@@ -40,21 +40,57 @@ Finally the installer saves the settings, creates the **RIS5** service (delayed 
 | `/HTTPPORT`, `/HTTPSPORT`, `/CERT` | Ports and HTTPS certificate thumbprint (no HTTPS: omit `/HTTPSPORT` and `/CERT`) |
 | `/ADMINS`, `/OPERATORS` | Roles, values separated by `;` – in PowerShell quote the whole argument |
 | `/IMPORT4X=0/1` | Import 4.x jobs as paused |
-| `/RECONFIGURE=1` | On upgrade: write the settings again (otherwise the existing ones are kept) |
+| `/RECONFIGURE=1` | On upgrade: write the settings again (otherwise the existing ones are kept). **Every setting is written – omitted parameters get their defaults** (account LocalService, Admins = local Administrators and the installing user, no Operators), see [Changing settings](#reconfigure) |
 | `/TASKS="cliPath"` | Add `ris.exe` to PATH |
 
 Validation errors (account, port, certificate) end a silent installation with an error – details are in the `/LOG` file.
 
-## HTTPS and certificate
+## HTTPS and certificate {#https}
 
-For production use a certificate from your company CA with the server name (and FQDN) in the SAN, imported with the private key into `LocalMachine\My`. For testing a self-signed certificate is enough (the browser shows a warning):
+For production use a certificate from your company CA with the names used in the address (server name and FQDN) in the SAN, imported with the private key into `LocalMachine\My`. For testing a self-signed certificate is enough – on the server, PowerShell as administrator:
 
 ```powershell
-$c = New-SelfSignedCertificate -DnsName $env:COMPUTERNAME, localhost -CertStoreLocation Cert:\LocalMachine\My -NotAfter (Get-Date).AddYears(1)
-& .\RIS5-Setup-5.0.0.exe /VERYSILENT /SUPPRESSMSGBOXES /RECONFIGURE=1 /HTTPPORT=5080 /HTTPSPORT=5443 "/CERT=$($c.Thumbprint)"
+$fqdn = [Net.Dns]::GetHostEntry($env:COMPUTERNAME).HostName
+$c = New-SelfSignedCertificate -DnsName $fqdn, $env:COMPUTERNAME, localhost -CertStoreLocation Cert:\LocalMachine\My -NotAfter (Get-Date).AddYears(3)
+Export-Certificate -Cert $c -FilePath C:\Users\Public\RIS5-https.cer | Out-Null
+$c.Thumbprint
 ```
 
-Check: `https://<server>:5443/health` returns `Healthy`. After renewing the certificate run the installer again with `/RECONFIGURE=1` and the new thumbprint.
+Then enable HTTPS on the installed service as described in [Changing settings](#reconfigure) (HTTPS port `5443`, the thumbprint above). The installer checks the certificate, gives the service account access to its private key and adds the "RIS5 HTTPS" firewall rule; HTTP keeps working locally.
+
+Check: `https://<server FQDN>:5443/health` returns `Healthy`. On the computers that open RIS:
+
+- **Certificate warning** (self-signed): trust the certificate – `certutil -addstore Root RIS5-https.cer` as administrator, or for many computers through GPO (*Trusted Root Certification Authorities*).
+- **Sign-in dialog**: a name with dots is not in the intranet zone – add it to the browser policy, see [The browser asks for a user name and password](08-troubleshooting.md#signin-prompt).
+
+After renewing the certificate change the thumbprint the same way.
+
+## Changing settings of the installed service {#reconfigure}
+
+The service account, ports, certificate and roles are changed by running the installer again with `/RECONFIGURE=1`. It **does not read the current settings**: it writes every setting, and what you do not give gets its default (account *LocalService*, Admins = local Administrators and the installing user, no Operators). Roles added on the *Access* page are kept (they are stored in the RIS database, not in the settings file).
+
+1. Check the current values (command prompt as administrator):
+
+   ```
+   sc qc RIS5 | findstr SERVICE_START_NAME
+   findstr /i /c:"Admin" /c:"Operator" "%ProgramData%\RIS5\appsettings.json"
+   ```
+
+2. Run the installer **with the wizard** (not silently) and fill in all the fields – the same account, ports, certificate and roles as before, with your change:
+
+   ```
+   RIS5-Setup-<version>.exe /RECONFIGURE=1
+   ```
+
+   Silently, give **all** the parameters, e.g. (PowerShell):
+
+   ```powershell
+   & .\RIS5-Setup-5.0.0.exe /VERYSILENT /SUPPRESSMSGBOXES /LOG=C:\Temp\ris5-setup.log /RECONFIGURE=1 `
+     "/ACCOUNT=CONTOSO\svc-ris$" /HTTPPORT=5080 /HTTPSPORT=5443 "/CERT=<thumbprint>" `
+     "/ADMINS=S-1-5-32-544;CONTOSO\RIS-Admins" "/OPERATORS=CONTOSO\RIS-Operators"
+   ```
+
+   A domain account with a password also needs `/PASSWORD=`; a gMSA (`DOMAIN\account$`) and the built-in accounts do not.
 
 ## Domain account or gMSA
 
