@@ -18,11 +18,11 @@ Run `RIS5-Setup-<version>.exe` as administrator. The wizard (English or Polish) 
    - *Domain account or gMSA* – required for network (UNC) folders. The password is checked immediately; a gMSA (`DOMAIN\account$`) has no password. The installer grants the account "Log on as a service".
 2. **Access**
    - *HTTP port* (default 5080) – local only (`http://localhost:5080`).
-   - *HTTPS port* (e.g. 5443) and *certificate thumbprint* – access from other computers. The installer checks the certificate (exists, has a private key, is valid), grants the service account access to the key and adds the "RIS5 HTTPS" firewall rule.
+   - *HTTPS port* (e.g. 5443) and *certificate thumbprint* – access from other computers. **An empty thumbprint = the installer creates a self-signed certificate** (see [HTTPS and certificate](#https)). A given certificate is checked (exists, has a private key, is valid). The installer grants the service account access to the key and adds the "RIS5 HTTPS" firewall rule.
    - *Administrators* and *Operators* – groups or users separated by `;` (e.g. `DOMAIN\RIS-Admins;DOMAIN\john.smith`). Default: local Administrators and the installing user.
 3. **Import from 4.x** – shown when RIS 4.x runs on the server. Jobs are imported **paused**, with their secrets – see [Moving from RIS 4.x](#upgrade4x).
 
-Finally the installer saves the settings, creates the **RIS5** service (delayed automatic start, restart on failure), starts it and checks `/health`. The last page shows the result and the UI address.
+Finally the installer saves the settings, creates the **RIS5** service (delayed automatic start, restart on failure), starts it and checks `/health`. It also checks the browser policy `AuthServerAllowlist`: when it is set without `localhost`, Edge/Chrome would ask for a password on `http://localhost` – the installer asks whether to add `localhost` (see [The browser asks for a user name and password](08-troubleshooting.md#signin-prompt)). The last page shows the result and the UI addresses.
 
 > The program goes to `%ProgramFiles%\RIS5` (command line `ris.exe` in `cli\`), data to `%ProgramData%\RIS5`: databases, secret keys, logs, backups and the `appsettings.json` settings file.
 
@@ -37,60 +37,49 @@ Finally the installer saves the settings, creates the **RIS5** service (delayed 
 | Parameter | Meaning |
 |---|---|
 | `/ACCOUNT` | `LocalSystem`, `LocalService`, `NetworkService`, `DOMAIN\user` (with `/PASSWORD=`), `DOMAIN\gmsa$` |
-| `/HTTPPORT`, `/HTTPSPORT`, `/CERT` | Ports and HTTPS certificate thumbprint (no HTTPS: omit `/HTTPSPORT` and `/CERT`) |
+| `/HTTPPORT`, `/HTTPSPORT`, `/CERT` | Ports and HTTPS certificate thumbprint (no HTTPS: omit `/HTTPSPORT` and `/CERT`). `/HTTPSPORT` without `/CERT` (or `/CERT=SELFSIGNED`) = self-signed certificate |
+| `/ADDLOCALHOST=1` | When the browser policy `AuthServerAllowlist` lacks `localhost`, add it (without this parameter a silent installation only reports it in the log) |
 | `/ADMINS`, `/OPERATORS` | Roles, values separated by `;` – in PowerShell quote the whole argument |
 | `/IMPORT4X=0/1` | Import 4.x jobs as paused |
-| `/RECONFIGURE=1` | On upgrade: write the settings again (otherwise the existing ones are kept). **Every setting is written – omitted parameters get their defaults** (account LocalService, Admins = local Administrators and the installing user, no Operators), see [Changing settings](#reconfigure) |
+| `/RECONFIGURE=1` | Silent upgrade: change the given settings (without this parameter the existing ones are kept). Parameters not given keep their current values, see [Changing settings](#reconfigure) |
 | `/TASKS="cliPath"` | Add `ris.exe` to PATH |
 
 Validation errors (account, port, certificate) end a silent installation with an error – details are in the `/LOG` file.
 
 ## HTTPS and certificate {#https}
 
-For production use a certificate from your company CA with the names used in the address (server name and FQDN) in the SAN, imported with the private key into `LocalMachine\My`. For testing a self-signed certificate is enough – on the server, PowerShell as administrator:
+For production use a certificate from your company CA with the names used in the address (server name and FQDN) in the SAN, imported with the private key into `LocalMachine\My`, and enter its thumbprint in the wizard.
 
-```powershell
-$fqdn = [Net.Dns]::GetHostEntry($env:COMPUTERNAME).HostName
-$c = New-SelfSignedCertificate -DnsName $fqdn, $env:COMPUTERNAME, localhost -CertStoreLocation Cert:\LocalMachine\My -NotAfter (Get-Date).AddYears(3)
-Export-Certificate -Cert $c -FilePath C:\Users\Public\RIS5-https.cer | Out-Null
-$c.Thumbprint
-```
+For testing a **self-signed certificate is enough – the installer makes it**: enter the HTTPS port (e.g. `5443`) and leave the thumbprint empty. The installer:
 
-Then enable HTTPS on the installed service as described in [Changing settings](#reconfigure) (HTTPS port `5443`, the thumbprint above). The installer checks the certificate, gives the service account access to its private key and adds the "RIS5 HTTPS" firewall rule; HTTP keeps working locally.
+- creates a certificate for the full server name (FQDN), the short name and `localhost`, valid 5 years, with a non-exportable key (later runs reuse it instead of creating new ones);
+- trusts it on this server, so `https://localhost:5443` opens here without a warning;
+- saves its public part to `%ProgramData%\RIS5\https\RIS5-https.cer`;
+- gives the service account access to the key and adds the "RIS5 HTTPS" firewall rule; HTTP keeps working locally.
 
-Check: `https://<server FQDN>:5443/health` returns `Healthy`. On the computers that open RIS:
+The last installer page shows the address, e.g. `https://server.domain.local:5443/`. Check: `https://<server FQDN>:5443/health` returns `Healthy`. On the computers that open RIS:
 
-- **Certificate warning** (self-signed): trust the certificate – `certutil -addstore Root RIS5-https.cer` as administrator, or for many computers through GPO (*Trusted Root Certification Authorities*).
+- **Certificate warning** (self-signed): trust the certificate – copy `RIS5-https.cer` and run `certutil -addstore Root RIS5-https.cer` as administrator, or for many computers use GPO (*Trusted Root Certification Authorities*).
 - **Sign-in dialog**: a name with dots is not in the intranet zone – add it to the browser policy, see [The browser asks for a user name and password](08-troubleshooting.md#signin-prompt).
 
-After renewing the certificate change the thumbprint the same way.
+After renewing a CA certificate enter the new thumbprint as described in [Changing settings](#reconfigure).
 
 ## Changing settings of the installed service {#reconfigure}
 
-The service account, ports, certificate and roles are changed by running the installer again with `/RECONFIGURE=1`. It **does not read the current settings**: it writes every setting, and what you do not give gets its default (account *LocalService*, Admins = local Administrators and the installing user, no Operators). Roles added on the *Access* page are kept (they are stored in the RIS database, not in the settings file).
+The service account, ports, certificate and roles are changed by running the installer (the same or a newer version) again as administrator. **The wizard shows the current settings** – change only what you need (e.g. enter an HTTPS port to turn on HTTPS) and leave the rest. The password of a domain account does not have to be entered again when the account does not change.
 
-1. Check the current values (command prompt as administrator):
+Nothing is lost:
 
-   ```
-   sc qc RIS5 | findstr SERVICE_START_NAME
-   findstr /i /c:"Admin" /c:"Operator" "%ProgramData%\RIS5\appsettings.json"
-   ```
+- **jobs, D365 instances, app registrations, secrets, SFTP servers, history and the roles from the *Access* page** are in the RIS databases – the installer does not change them (before replacing the files it copies the databases to `backup\before-upgrade-<date>`);
+- in `appsettings.json` the installer changes only its own values (address, HTTPS, Admin and Operator roles); entries added by hand (e.g. the Viewer role, `Health`) stay, and the previous file is kept as `appsettings.json.<date>.bak`.
 
-2. Run the installer **with the wizard** (not silently) and fill in all the fields – the same account, ports, certificate and roles as before, with your change:
+Silently: `/RECONFIGURE=1` and only the parameters to change – the others keep their current values, e.g. turning on HTTPS with a self-signed certificate:
 
-   ```
-   RIS5-Setup-<version>.exe /RECONFIGURE=1
-   ```
+```
+RIS5-Setup-<version>.exe /VERYSILENT /SUPPRESSMSGBOXES /LOG=C:\Temp\ris5-setup.log /RECONFIGURE=1 /HTTPSPORT=5443
+```
 
-   Silently, give **all** the parameters, e.g. (PowerShell):
-
-   ```powershell
-   & .\RIS5-Setup-5.0.0.exe /VERYSILENT /SUPPRESSMSGBOXES /LOG=C:\Temp\ris5-setup.log /RECONFIGURE=1 `
-     "/ACCOUNT=CONTOSO\svc-ris$" /HTTPPORT=5080 /HTTPSPORT=5443 "/CERT=<thumbprint>" `
-     "/ADMINS=S-1-5-32-544;CONTOSO\RIS-Admins" "/OPERATORS=CONTOSO\RIS-Operators"
-   ```
-
-   A domain account with a password also needs `/PASSWORD=`; a gMSA (`DOMAIN\account$`) and the built-in accounts do not.
+Without `/RECONFIGURE=1` a silent upgrade leaves the settings unchanged.
 
 ## Domain account or gMSA
 
@@ -150,7 +139,7 @@ ris access remove Operator "CONTOSO\RIS-Operators"
 
 ## Upgrade
 
-Run the installer of the new version. It stops the service (running jobs are interrupted within seconds and their Execution Id is logged), copies `ris.db` and `quartz.db` to `backup\before-upgrade-<date>`, replaces the program, keeps the settings and service account and starts the service. Database schema changes are applied at startup (with a backup).
+Run the installer of the new version. It stops the service (running jobs are interrupted within seconds and their Execution Id is logged), copies `ris.db` and `quartz.db` to `backup\before-upgrade-<date>`, replaces the program, keeps the settings and service account and starts the service. The wizard shows the current settings on the way – you can change them right away (e.g. turn on HTTPS), see [Changing settings](#reconfigure). Database schema changes are applied at startup (with a backup).
 
 ## Uninstall
 

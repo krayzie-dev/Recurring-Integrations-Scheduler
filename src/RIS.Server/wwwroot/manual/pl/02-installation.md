@@ -18,11 +18,11 @@ Uruchom `RIS5-Setup-<wersja>.exe` jako administrator. Kreator (polski lub angiel
    - *Konto domenowe lub gMSA* – wymagane dla folderów sieciowych (UNC). Hasło jest sprawdzane od razu; gMSA (`DOMENA\konto$`) nie ma hasła. Instalator nadaje kontu prawo „Logowanie w trybie usługi”.
 2. **Dostęp**
    - *Port HTTP* (domyślnie 5080) – działa tylko lokalnie na serwerze (`http://localhost:5080`).
-   - *Port HTTPS* (np. 5443) i *odcisk certyfikatu* – dostęp z innych komputerów. Instalator sprawdza certyfikat (istnieje, ma klucz prywatny, jest ważny), nadaje kontu usługi dostęp do klucza i dodaje regułę zapory „RIS5 HTTPS”.
+   - *Port HTTPS* (np. 5443) i *odcisk certyfikatu* – dostęp z innych komputerów. **Puste pole odcisku = instalator tworzy certyfikat samopodpisany** (patrz [HTTPS i certyfikat](#https)). Podany certyfikat jest sprawdzany (istnieje, ma klucz prywatny, jest ważny). Instalator nadaje kontu usługi dostęp do klucza i dodaje regułę zapory „RIS5 HTTPS”.
    - *Administratorzy* i *Operatorzy* – grupy lub użytkownicy rozdzieleni `;` (np. `DOMENA\RIS-Admins;DOMENA\jan.kowalski`). Domyślnie lokalni Administratorzy i instalujący użytkownik.
 3. **Import z 4.x** – pojawia się, gdy na serwerze działa RIS 4.x. Zadania są importowane jako **wstrzymane**, razem z sekretami – patrz [Przejście z RIS 4.x](#upgrade4x).
 
-Na koniec instalator zapisuje ustawienia, tworzy usługę **RIS5** (start automatyczny opóźniony, restart po awarii), uruchamia ją i sprawdza `/health`. Ostatnia strona pokazuje wynik i adres interfejsu.
+Na koniec instalator zapisuje ustawienia, tworzy usługę **RIS5** (start automatyczny opóźniony, restart po awarii), uruchamia ją i sprawdza `/health`. Sprawdza też zasadę przeglądarki `AuthServerAllowlist`: gdy jest ustawiona bez `localhost`, Edge/Chrome pytałyby o hasło na `http://localhost` – instalator pyta, czy dopisać `localhost` (patrz [Przeglądarka pyta o login i hasło](08-troubleshooting.md#signin-prompt)). Ostatnia strona pokazuje wynik i adresy interfejsu.
 
 > Program trafia do `%ProgramFiles%\RIS5` (linia poleceń `ris.exe` w `cli\`), dane do `%ProgramData%\RIS5`: bazy, klucze sekretów, logi, kopie zapasowe i plik ustawień `appsettings.json`.
 
@@ -37,60 +37,49 @@ Na koniec instalator zapisuje ustawienia, tworzy usługę **RIS5** (start automa
 | Parametr | Znaczenie |
 |---|---|
 | `/ACCOUNT` | `LocalSystem`, `LocalService`, `NetworkService`, `DOMENA\użytkownik` (z `/PASSWORD=`), `DOMENA\gmsa$` |
-| `/HTTPPORT`, `/HTTPSPORT`, `/CERT` | Porty i odcisk certyfikatu HTTPS (bez HTTPS: pomiń `/HTTPSPORT` i `/CERT`) |
+| `/HTTPPORT`, `/HTTPSPORT`, `/CERT` | Porty i odcisk certyfikatu HTTPS (bez HTTPS: pomiń `/HTTPSPORT` i `/CERT`). `/HTTPSPORT` bez `/CERT` (albo `/CERT=SELFSIGNED`) = certyfikat samopodpisany |
+| `/ADDLOCALHOST=1` | Gdy zasada przeglądarki `AuthServerAllowlist` nie zawiera `localhost`, dopisz go (bez tego parametru instalacja cicha tylko to zgłasza w logu) |
 | `/ADMINS`, `/OPERATORS` | Role, wartości rozdzielone `;` – w PowerShellu ujmij cały argument w cudzysłów |
 | `/IMPORT4X=0/1` | Import zadań z 4.x jako wstrzymanych |
-| `/RECONFIGURE=1` | Przy aktualizacji: zapisz ustawienia na nowo (inaczej zostają dotychczasowe). **Zapisywane są wszystkie ustawienia – pominięte parametry dostają wartości domyślne** (konto LocalService, Admini = lokalni Administratorzy i instalujący, brak Operatorów), patrz [Zmiana ustawień](#reconfigure) |
+| `/RECONFIGURE=1` | Cicha aktualizacja: zmień podane ustawienia (bez tego parametru zostają dotychczasowe). Niepodane parametry zachowują obecne wartości, patrz [Zmiana ustawień](#reconfigure) |
 | `/TASKS="cliPath"` | Dodaj `ris.exe` do zmiennej PATH |
 
 Błędy walidacji (konto, port, certyfikat) kończą instalację cichą z błędem – szczegóły są w pliku `/LOG`.
 
 ## HTTPS i certyfikat {#https}
 
-Do produkcji użyj certyfikatu z firmowego CA z nazwami używanymi w adresie (nazwa serwera i FQDN) w polu SAN, zaimportowanego z kluczem prywatnym do `LocalMachine\My`. Do testów wystarczy certyfikat samopodpisany – na serwerze, PowerShell jako administrator:
+Do produkcji użyj certyfikatu z firmowego CA z nazwami używanymi w adresie (nazwa serwera i FQDN) w polu SAN, zaimportowanego z kluczem prywatnym do `LocalMachine\My`, i wpisz jego odcisk w kreatorze.
 
-```powershell
-$fqdn = [Net.Dns]::GetHostEntry($env:COMPUTERNAME).HostName
-$c = New-SelfSignedCertificate -DnsName $fqdn, $env:COMPUTERNAME, localhost -CertStoreLocation Cert:\LocalMachine\My -NotAfter (Get-Date).AddYears(3)
-Export-Certificate -Cert $c -FilePath C:\Users\Public\RIS5-https.cer | Out-Null
-$c.Thumbprint
-```
+Do testów wystarczy **certyfikat samopodpisany – zrobi go instalator**: podaj port HTTPS (np. `5443`) i zostaw puste pole odcisku. Instalator:
 
-Potem włącz HTTPS w zainstalowanej usłudze tak, jak opisano w [Zmiana ustawień](#reconfigure) (port HTTPS `5443`, odcisk z polecenia powyżej). Instalator sprawdza certyfikat, nadaje kontu usługi dostęp do jego klucza prywatnego i dodaje regułę zapory „RIS5 HTTPS”; HTTP dalej działa lokalnie.
+- tworzy certyfikat dla pełnej nazwy serwera (FQDN), krótkiej nazwy i `localhost`, ważny 5 lat, z kluczem bez możliwości eksportu (przy kolejnym uruchomieniu używa tego samego, nie tworzy nowych);
+- dodaje go do zaufanych na tym serwerze, więc `https://localhost:5443` otwiera się tu bez ostrzeżenia;
+- zapisuje jego publiczną część w `%ProgramData%\RIS5\https\RIS5-https.cer`;
+- nadaje kontu usługi dostęp do klucza i dodaje regułę zapory „RIS5 HTTPS”; HTTP dalej działa lokalnie.
 
-Sprawdzenie: `https://<FQDN serwera>:5443/health` odpowiada `Healthy`. Na komputerach, z których otwierasz RIS:
+Ostatnia strona instalatora pokazuje adres, np. `https://serwer.domena.local:5443/`. Sprawdzenie: `https://<FQDN serwera>:5443/health` odpowiada `Healthy`. Na komputerach, z których otwierasz RIS:
 
-- **Ostrzeżenie o certyfikacie** (samopodpisany): zaufaj certyfikatowi – `certutil -addstore Root RIS5-https.cer` jako administrator, a dla wielu komputerów przez GPO (*Zaufane główne urzędy certyfikacji*).
+- **Ostrzeżenie o certyfikacie** (samopodpisany): zaufaj certyfikatowi – skopiuj `RIS5-https.cer` i uruchom `certutil -addstore Root RIS5-https.cer` jako administrator, a dla wielu komputerów użyj GPO (*Zaufane główne urzędy certyfikacji*).
 - **Okno logowania**: nazwa z kropkami nie jest w strefie Intranet – dodaj ją do zasady przeglądarki, patrz [Przeglądarka pyta o login i hasło](08-troubleshooting.md#signin-prompt).
 
-Po odnowieniu certyfikatu zmień odcisk w ten sam sposób.
+Po odnowieniu certyfikatu z CA wpisz nowy odcisk tak, jak opisano w [Zmiana ustawień](#reconfigure).
 
 ## Zmiana ustawień zainstalowanej usługi {#reconfigure}
 
-Konto usługi, porty, certyfikat i role zmienia się, uruchamiając instalator ponownie z `/RECONFIGURE=1`. Instalator **nie odczytuje obecnych ustawień**: zapisuje wszystkie, a to, czego nie podasz, dostaje wartość domyślną (konto *LocalService*, Admini = lokalni Administratorzy i instalujący, brak Operatorów). Role dodane na stronie *Dostęp* zostają (są w bazie RIS, nie w pliku ustawień).
+Konto usługi, porty, certyfikat i role zmienia się, uruchamiając instalator (tę samą lub nowszą wersję) ponownie jako administrator. **Kreator pokazuje obecne ustawienia** – zmień tylko to, co trzeba (np. wpisz port HTTPS, by włączyć HTTPS), resztę zostaw. Hasła konta domenowego nie trzeba wpisywać ponownie, jeśli konto się nie zmienia.
 
-1. Sprawdź obecne wartości (wiersz poleceń jako administrator):
+Nic nie ginie:
 
-   ```
-   sc qc RIS5 | findstr SERVICE_START_NAME
-   findstr /i /c:"Admin" /c:"Operator" "%ProgramData%\RIS5\appsettings.json"
-   ```
+- **zadania, instancje D365, rejestracje aplikacji, sekrety, serwery SFTP, historia i role ze strony *Dostęp*** są w bazach RIS – instalator ich nie zmienia (przed wymianą plików robi kopię baz w `backup\before-upgrade-<data>`);
+- w pliku `appsettings.json` instalator zmienia tylko swoje wartości (adres, HTTPS, role Admin i Operator); wpisy dodane ręcznie (np. rola Viewer, `Health`) zostają, a poprzedni plik zostaje jako `appsettings.json.<data>.bak`.
 
-2. Uruchom instalator **z kreatorem** (nie cicho) i wypełnij wszystkie pola – to samo konto, porty, certyfikat i role co dotąd, plus Twoja zmiana:
+Cicho: `/RECONFIGURE=1` i tylko parametry do zmiany – pozostałe zachowują obecne wartości, np. włączenie HTTPS z certyfikatem samopodpisanym:
 
-   ```
-   RIS5-Setup-<wersja>.exe /RECONFIGURE=1
-   ```
+```
+RIS5-Setup-<wersja>.exe /VERYSILENT /SUPPRESSMSGBOXES /LOG=C:\Temp\ris5-setup.log /RECONFIGURE=1 /HTTPSPORT=5443
+```
 
-   Cicho podaj **wszystkie** parametry, np. (PowerShell):
-
-   ```powershell
-   & .\RIS5-Setup-5.0.0.exe /VERYSILENT /SUPPRESSMSGBOXES /LOG=C:\Temp\ris5-setup.log /RECONFIGURE=1 `
-     "/ACCOUNT=CONTOSO\svc-ris$" /HTTPPORT=5080 /HTTPSPORT=5443 "/CERT=<odcisk>" `
-     "/ADMINS=S-1-5-32-544;CONTOSO\RIS-Admins" "/OPERATORS=CONTOSO\RIS-Operators"
-   ```
-
-   Konto domenowe z hasłem wymaga też `/PASSWORD=`; gMSA (`DOMENA\konto$`) i konta wbudowane – nie.
+Bez `/RECONFIGURE=1` cicha aktualizacja zostawia ustawienia bez zmian.
 
 ## Konto domenowe lub gMSA
 
@@ -150,7 +139,7 @@ ris access remove Operator "CONTOSO\RIS-Operators"
 
 ## Aktualizacja
 
-Uruchom instalator nowej wersji. Zatrzymuje on usługę (trwające zadania są przerywane w kilka sekund, ich Execution Id trafia do logu), kopiuje `ris.db` i `quartz.db` do `backup\before-upgrade-<data>`, podmienia program, zachowuje ustawienia i konto usługi, a potem uruchamia usługę. Zmiany schematu bazy wykonują się przy starcie (z kopią zapasową).
+Uruchom instalator nowej wersji. Zatrzymuje on usługę (trwające zadania są przerywane w kilka sekund, ich Execution Id trafia do logu), kopiuje `ris.db` i `quartz.db` do `backup\before-upgrade-<data>`, podmienia program, zachowuje ustawienia i konto usługi, a potem uruchamia usługę. Kreator pokazuje przy tym obecne ustawienia – można je od razu zmienić (np. włączyć HTTPS), patrz [Zmiana ustawień](#reconfigure). Zmiany schematu bazy wykonują się przy starcie (z kopią zapasową).
 
 ## Deinstalacja
 

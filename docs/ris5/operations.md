@@ -46,18 +46,23 @@ From PowerShell run the setup with `& .\RIS5-Setup-….exe …` on its own line 
 ### HTTPS (remote access)
 
 Use a certificate from the company CA with the server name (and its FQDN) in the subject alternative names, imported with
-its private key into `LocalMachine\My`. For a test a self-signed certificate is enough (browsers will warn):
+its private key into `LocalMachine\My`. For a test leave the thumbprint empty (or `/CERT=SELFSIGNED`): the setup (helper
+`CreateCertificate`) makes a self-signed certificate for the FQDN, the computer name and `localhost` (5 years, RSA 2048,
+non-exportable key, friendly name "RIS5 HTTPS (self-signed)", reused on later runs), adds it to `LocalMachine\Root` of this
+server and exports the public part to `%ProgramData%\RIS5\https\RIS5-https.cer` for the clients. On an existing install:
 
 ```powershell
-$c = New-SelfSignedCertificate -DnsName $env:COMPUTERNAME, localhost -CertStoreLocation Cert:\LocalMachine\My -NotAfter (Get-Date).AddYears(1)
-& .\RIS5-Setup-5.0.0.exe /VERYSILENT /SUPPRESSMSGBOXES /RECONFIGURE=1 /LOG=C:\Temp\ris5-https.log /HTTPPORT=5080 /HTTPSPORT=5443 "/CERT=$($c.Thumbprint)"
+& .\RIS5-Setup-5.0.0.exe /VERYSILENT /SUPPRESSMSGBOXES /RECONFIGURE=1 /LOG=C:\Temp\ris5-https.log /HTTPSPORT=5443
 ```
 
-`/RECONFIGURE=1` on an existing installation rewrites the machine settings, so pass the other settings again (`/ADMINS`, …).
 Check: `https://<server>:5443/health` answers `Healthy`, `netsh advfirewall firewall show rule name="RIS5 HTTPS"` shows the
-rule, and the UI at `https://<server>:5443/` signs you in with Windows authentication. HTTP stays on localhost only. When the
-certificate is renewed run the setup again with `/RECONFIGURE=1` and the new thumbprint (the service needs read access to the
-new key).
+rule, and the UI at `https://<server>:5443/` signs you in with Windows authentication. HTTP stays on localhost only. When a
+CA certificate is renewed run the setup again (wizard, or `/RECONFIGURE=1 "/CERT=<new thumbprint>"`); the service gets read
+access to the new key.
+
+At the end the setup checks the browser policy `AuthServerAllowlist` (Edge, Chrome; HKLM and HKCU): set without `localhost`
+it makes the browser ask for a password on `http://localhost`. The wizard asks to add `localhost`; silently `/ADDLOCALHOST=1`
+adds it, otherwise it is only reported.
 
 ### Domain account / gMSA
 
@@ -88,8 +93,15 @@ anonymously. The installer grants "Log on as a service" and Modify on `%ProgramD
 
 Run the new setup. It stops the service (running jobs are interrupted within seconds; their D365 execution ids are logged),
 copies `ris.db` and `quartz.db` to `backup\before-upgrade-<time>`, replaces the program, keeps the settings and the service
-account and starts the service again (database schema updates run on start, with their own backup). To change settings
-during an upgrade use `/RECONFIGURE=1` (wizard pages are shown again; the previous `appsettings.json` is kept as `.bak`).
+account and starts the service again (database schema updates run on start, with their own backup).
+
+Settings on an upgrade: the wizard shows the account and access pages filled with the current values (helper
+`ReadSettings`: service account from the SCM, ports, certificate and roles from `appsettings.json`), so one change keeps the
+rest; an unchanged domain account needs no password (`sc config` without `password=` keeps the stored one). A silent upgrade
+keeps the settings unless `/RECONFIGURE=1` is given, and then parameters not given keep their current values. The settings
+file is updated in place (helper `MergeSettings`: only `Urls`, `Ris:Https` and `Ris:Security:Roles:Admin/Operator`; other
+roles and hand-made entries stay); the previous file is kept as `.bak`. A file that does not parse (e.g. comments) is
+written again with the setup values only, and the finish page says so.
 
 ### Uninstall
 

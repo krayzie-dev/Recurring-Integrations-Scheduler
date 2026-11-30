@@ -8,12 +8,28 @@
       -Action WaitHealth          -Port P                       wait until http://localhost:P/health answers (90 s); prints the status
       -Action Find4x                                            RIS 4.x on this server: prints SCHEDULE=<Schedule.xml>, ACCOUNT=<service account>
                                                                 (exit 2 when no schedule is found)
+      -Action ReadSettings        [-Path appsettings.json]      current settings for a reconfigure: SETTINGS=1, ACCOUNT=, HTTPPORT=, HTTPSPORT=,
+                                                                CERT=, ADMINS=, OPERATORS= (exit 2 when there is nothing to read)
+      -Action MergeSettings       -Path <new.json> -Target <appsettings.json>
+                                                                puts the setup's values (Urls, Ris.Https, Ris.Security.Roles.Admin/Operator) into
+                                                                the existing settings; every other value stays
+      -Action CreateCertificate   -Path <folder> [-Store S]    self-signed HTTPS certificate (FQDN, computer name, localhost) in S\My, trusted on
+                                                                this computer (LocalMachine\Root), public part exported to <folder>\RIS5-https.cer;
+                                                                a valid one made earlier is reused. Prints THUMBPRINT=, FQDN=, CER=, CREATED=0/1
+      -Action CheckSignIn         [-Fix] [-PolicyKey K]         browser policy AuthServerAllowlist (Edge, Chrome; HKLM and HKCU): when it is set
+                                                                without localhost the browser asks for a password on http://localhost. Prints
+                                                                MISSING=<where>: <value> (exit 2); -Fix adds localhost and prints FIXED=<where>
 #>
 param(
     [Parameter(Mandatory)] [string] $Action,
     [string] $Thumbprint,
     [string] $Account,
-    [int] $Port = 5080
+    [int] $Port = 5080,
+    [string] $Path,
+    [string] $Target,
+    [string] $Store = "LocalMachine",
+    [switch] $Fix,
+    [string] $PolicyKey = "SOFTWARE\Policies"
 )
 
 $ErrorActionPreference = "Stop"
@@ -151,6 +167,114 @@ public static class RisLsa {
             $schedule = $candidates | Where-Object { $_ -and (Test-Path $_ -PathType Leaf) } | Select-Object -First 1
             if (-not $schedule) { Write-Output "No RIS 4.x schedule found."; exit 2 }
             Write-Output "SCHEDULE=$schedule"
+            exit 0
+        }
+        "ReadSettings" {
+            # The wizard starts from these values on /RECONFIGURE=1, so a change of one setting keeps the others.
+            if (-not $Path) { $Path = Join-Path $env:ProgramData "RIS5\appsettings.json" }
+            if (-not (Test-Path $Path)) { Write-Output "No settings file $Path."; exit 2 }
+            $settings = [IO.File]::ReadAllText($Path) | ConvertFrom-Json
+            Write-Output "SETTINGS=1"
+            $service = Get-CimInstance Win32_Service -Filter "Name='RIS5'" -ErrorAction SilentlyContinue
+            if ($service) { Write-Output "ACCOUNT=$($service.StartName)" }
+            if ("$($settings.Urls)" -match 'localhost:(\d+)') { Write-Output "HTTPPORT=$($Matches[1])" }
+            if ($settings.Ris.Https.Port) {
+                Write-Output "HTTPSPORT=$($settings.Ris.Https.Port)"
+                Write-Output "CERT=$($settings.Ris.Https.CertificateThumbprint)"
+            }
+            Write-Output ("ADMINS=" + (@($settings.Ris.Security.Roles.Admin) -join ';'))
+            Write-Output ("OPERATORS=" + (@($settings.Ris.Security.Roles.Operator) -join ';'))
+            exit 0
+        }
+        "MergeSettings" {
+            function Set-Member($object, [string] $name, $value) {
+                if ($object.PSObject.Properties[$name]) { $object.$name = $value }
+                else { $object | Add-Member -NotePropertyName $name -NotePropertyValue $value }
+            }
+            function Get-Section($object, [string] $name) {
+                if (-not ($object.PSObject.Properties[$name] -and $object.$name -is [System.Management.Automation.PSCustomObject])) {
+                    Set-Member $object $name ([pscustomobject]@{})
+                }
+                return $object.$name
+            }
+            $new = [IO.File]::ReadAllText($Path) | ConvertFrom-Json
+            # A file that does not parse (e.g. comments) fails here and the setup writes its own values instead (after a .bak).
+            $current = [IO.File]::ReadAllText($Target) | ConvertFrom-Json
+            if (-not $current) { $current = [pscustomobject]@{} }
+
+            Set-Member $current "Urls" $new.Urls
+            $ris = Get-Section $current "Ris"
+            if ($new.Ris.Https) { Set-Member $ris "Https" $new.Ris.Https }
+            elseif ($ris.PSObject.Properties["Https"]) { $ris.PSObject.Properties.Remove("Https") }
+            $roles = Get-Section (Get-Section $ris "Security") "Roles"
+            Set-Member $roles "Admin" ([object[]]@($new.Ris.Security.Roles.Admin | Where-Object { $_ }))
+            Set-Member $roles "Operator" ([object[]]@($new.Ris.Security.Roles.Operator | Where-Object { $_ }))
+
+            [IO.File]::WriteAllText($Target, ($current | ConvertTo-Json -Depth 32), [Text.UTF8Encoding]::new($false))
+            exit 0
+        }
+        "CreateCertificate" {
+            $friendlyName = "RIS5 HTTPS (self-signed)"
+            $fqdn = $env:COMPUTERNAME
+            try { $fqdn = [System.Net.Dns]::GetHostEntry($env:COMPUTERNAME).HostName } catch { }
+            $names = @($fqdn, $env:COMPUTERNAME, "localhost") | Sort-Object -Unique
+            $location = [System.Security.Cryptography.X509Certificates.StoreLocation]$Store
+
+            # Reuse: a reconfigure must not leave a new certificate behind every time.
+            $my = [System.Security.Cryptography.X509Certificates.X509Store]::new("My", $location)
+            $my.Open("ReadOnly")
+            $certificate = $my.Certificates | Where-Object {
+                $candidate = $_
+                $candidate.FriendlyName -eq $friendlyName -and $candidate.HasPrivateKey -and $candidate.NotAfter -gt (Get-Date).AddDays(30) -and
+                @($names | Where-Object { $candidate.DnsNameList.Unicode -notcontains $_ }).Count -eq 0
+            } | Sort-Object NotAfter -Descending | Select-Object -First 1
+            $my.Close()
+
+            $created = 0
+            if (-not $certificate) {
+                Import-Module PKI
+                $certificate = New-SelfSignedCertificate -DnsName $names -CertStoreLocation "Cert:\$Store\My" -FriendlyName $friendlyName `
+                    -NotAfter (Get-Date).AddYears(5) -KeyAlgorithm RSA -KeyLength 2048 -HashAlgorithm SHA256 -KeyExportPolicy NonExportable
+                $created = 1
+            }
+            # Trusted on this computer, so https://localhost:<port> opens without a warning here. Other computers import the .cer.
+            if ($location -eq [System.Security.Cryptography.X509Certificates.StoreLocation]::LocalMachine) {
+                $root = [System.Security.Cryptography.X509Certificates.X509Store]::new("Root", "LocalMachine")
+                $root.Open("ReadWrite")
+                $root.Add([System.Security.Cryptography.X509Certificates.X509Certificate2]::new($certificate.RawData))
+                $root.Close()
+            }
+            New-Item -ItemType Directory -Path $Path -Force | Out-Null
+            $cer = Join-Path $Path "RIS5-https.cer"
+            [IO.File]::WriteAllBytes($cer, $certificate.RawData)
+            Write-Output "THUMBPRINT=$($certificate.Thumbprint)"
+            Write-Output "FQDN=$fqdn"
+            Write-Output "CER=$cer"
+            Write-Output "CREATED=$created"
+            exit 0
+        }
+        "CheckSignIn" {
+            # Edge and Chrome sign in with the Windows account silently only to intranet-zone addresses (localhost included) -
+            # unless AuthServerAllowlist is set: then only to the addresses on that list.
+            $missing = 0
+            foreach ($hive in @("HKLM", "HKCU")) {
+                foreach ($browser in @("Microsoft\Edge", "Google\Chrome")) {
+                    $key = "$($hive):\$PolicyKey\$browser"
+                    $value = (Get-ItemProperty -Path $key -Name AuthServerAllowlist -ErrorAction SilentlyContinue).AuthServerAllowlist
+                    if (-not $value) { continue }
+                    $entries = @("$value" -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+                    if ($entries -contains "localhost" -or $entries -contains "*") { continue }
+                    if ($Fix) {
+                        Set-ItemProperty -Path $key -Name AuthServerAllowlist -Value ((@($entries) + "localhost") -join ',')
+                        Write-Output "FIXED=$key"
+                    }
+                    else {
+                        Write-Output "MISSING=$($key): $value"
+                        $missing++
+                    }
+                }
+            }
+            if ($missing) { exit 2 }
             exit 0
         }
         default { Write-Output "Unknown action $Action"; exit 9 }

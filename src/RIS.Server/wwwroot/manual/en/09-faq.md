@@ -43,7 +43,7 @@ None – it is one state stored in the job configuration. The list button, the f
 30 days by default (failed runs 90 days), at most 1000 runs per job. Change it in `Ris:Retention` – see [Maintenance](07-maintenance.md).
 
 ### How do I access RIS from another computer?
-Enable HTTPS by running the installer again with `/RECONFIGURE=1` – see [HTTPS and certificate](02-installation.md#https) (give all the settings, not only the port and certificate) – and open `https://<server>:5443`. HTTP works only locally on the server. If the browser asks for a user name and password – [The browser asks for a user name and password](08-troubleshooting.md#signin-prompt).
+Run the installer again, enter the HTTPS port (e.g. `5443`) and leave the thumbprint empty – the installer creates a self-signed certificate and the other settings and jobs stay as they are; see [HTTPS and certificate](02-installation.md#https). Then open `https://<server>:5443`. HTTP works only locally on the server. If the browser asks for a user name and password – [The browser asks for a user name and password](08-troubleshooting.md#signin-prompt).
 
 ### How do I add a new operator?
 *Access* → role **Operator** → enter the user or (better) an AD group → **Add**. It applies at the next page load, without a restart. Managing access through AD group membership is easiest – see [Roles and permissions](02-installation.md#roles).

@@ -5,7 +5,13 @@
 ;   RIS5-Setup-5.0.0.exe /VERYSILENT /SUPPRESSMSGBOXES /ACCOUNT="CONTOSO\svc-ris$" /HTTPPORT=5080 /HTTPSPORT=5443
 ;     /CERT=<thumbprint> /ADMINS="CONTOSO\RIS-Admins;CONTOSO\jdoe" /OPERATORS="CONTOSO\RIS-Operators" /IMPORT4X=1
 ;   /ACCOUNT: LocalSystem | LocalService | NetworkService | DOMAIN\user (+ /PASSWORD=...) | DOMAIN\gmsa$
-;   /RECONFIGURE=1 on upgrade: apply the given settings instead of keeping the current ones.
+;   /CERT: thumbprint, or empty / SELFSIGNED with /HTTPSPORT = create a self-signed certificate (reused on later runs).
+;   Upgrade with the wizard: the settings pages start from the current values (change only what you need).
+;   /RECONFIGURE=1 on a silent upgrade: apply the given settings instead of keeping the current ones; parameters not given
+;     keep their current values (account, ports, certificate, roles), e.g. /RECONFIGURE=1 /HTTPSPORT=5443 only turns on HTTPS.
+;   The settings file is updated in place: values the setup does not manage (other roles, health checks, ...) stay.
+;   /ADDLOCALHOST=1: when a browser policy AuthServerAllowlist lacks localhost, add it without asking (silent installs only
+;     report it otherwise).
 
 #ifndef AppVersion
   #define AppVersion "5.0.0-local"
@@ -97,16 +103,14 @@ english.HttpPort=Local HTTP port (localhost only):
 polish.HttpPort=Lokalny port HTTP (tylko localhost):
 english.HttpsPort=HTTPS port for remote access (empty = no remote access):
 polish.HttpsPort=Port HTTPS dla dostępu zdalnego (puste = bez dostępu zdalnego):
-english.Certificate=Certificate thumbprint (LocalMachine\My, with private key):
-polish.Certificate=Odcisk certyfikatu (LocalMachine\My, z kluczem prywatnym):
+english.Certificate=Certificate thumbprint (LocalMachine\My; empty = create a self-signed certificate):
+polish.Certificate=Odcisk certyfikatu (LocalMachine\My; puste = utwórz certyfikat samopodpisany):
 english.Admins=Administrators (groups/users separated by ;):
 polish.Admins=Administratorzy (grupy/użytkownicy oddzieleni ;):
 english.Operators=Operators (run, pause, resume; optional):
 polish.Operators=Operatorzy (uruchamianie, wstrzymywanie; opcjonalnie):
 english.InvalidPort=Port must be a number between 1 and 65535.
 polish.InvalidPort=Port musi być liczbą od 1 do 65535.
-english.CertificateRequired=Enter the certificate thumbprint for HTTPS.
-polish.CertificateRequired=Podaj odcisk certyfikatu dla HTTPS.
 english.CertificateInvalid=Certificate check failed: %1
 polish.CertificateInvalid=Certyfikat nie przeszedł weryfikacji: %1
 english.ImportCaption=Import from RIS 4.x
@@ -125,6 +129,20 @@ english.ServiceRunning=The service is running: %1%nOpen %2
 polish.ServiceRunning=Usługa działa: %1%nOtwórz %2
 english.ServiceNotResponding=The service did not answer. Check the Application event log and %1
 polish.ServiceNotResponding=Usługa nie odpowiada. Sprawdź dziennik Aplikacja i %1
+english.MergeFailed=The settings file could not be updated in place (%1); it was written again with the setup values only. The previous file: %2
+polish.MergeFailed=Nie udało się uaktualnić pliku ustawień (%1); zapisano go od nowa tylko z wartościami instalatora. Poprzedni plik: %2
+english.HttpsAddress=Remote access: %1
+polish.HttpsAddress=Dostęp zdalny: %1
+english.SelfSignedCreated=Self-signed certificate (valid 5 years, trusted on this computer). On the computers that open RIS, trust it: certutil -addstore Root "%1" (as administrator) or through GPO.
+polish.SelfSignedCreated=Certyfikat samopodpisany (ważny 5 lat, zaufany na tym komputerze). Na komputerach, z których otwierasz RIS, zaufaj mu: certutil -addstore Root "%1" (jako administrator) albo przez GPO.
+english.SelfSignedFailed=The self-signed certificate could not be created, HTTPS is off: %1
+polish.SelfSignedFailed=Nie udało się utworzyć certyfikatu samopodpisanego, HTTPS jest wyłączony: %1
+english.SignInAsk=The browser policy AuthServerAllowlist does not include localhost:%n%n%1%n%nEdge/Chrome will ask for a user name and password on http://localhost instead of signing in with the Windows account.%n%nAdd localhost to the policy?
+polish.SignInAsk=Zasada przeglądarki AuthServerAllowlist nie zawiera localhost:%n%n%1%n%nEdge/Chrome będzie pytać o login i hasło na http://localhost zamiast logować kontem Windows.%n%nDodać localhost do zasady?
+english.SignInFixed=localhost added to the browser policy AuthServerAllowlist (restart the browser). If the policy comes from a domain GPO, it is restored at the next refresh - ask the AD administrators to add localhost there.
+polish.SignInFixed=Dodano localhost do zasady przeglądarki AuthServerAllowlist (uruchom przeglądarkę ponownie). Jeśli zasada pochodzi z GPO domeny, wróci przy następnym odświeżeniu - poproś administratorów AD o dopisanie localhost.
+english.SignInMissing=The browser policy AuthServerAllowlist does not include localhost - the browser will ask for a password. See Help: Troubleshooting, "The browser asks for a user name and password".
+polish.SignInMissing=Zasada przeglądarki AuthServerAllowlist nie zawiera localhost - przeglądarka będzie pytać o hasło. Patrz Pomoc: Rozwiązywanie problemów, „Przeglądarka pyta o login i hasło”.
 english.RemoveData=Remove the RIS 5 data (databases, keys, logs, backups) from %1?%n%nChoose No to keep them for a reinstall.
 polish.RemoveData=Usunąć dane RIS 5 (bazy, klucze, logi, kopie) z %1?%n%nWybierz Nie, aby je zachować do ponownej instalacji.
 
@@ -140,6 +158,10 @@ var
   ImportPage: TInputOptionWizardPage;
   Upgrade, Reconfigure: Boolean;
   Schedule4x, Account4x, ResultText: String;
+  { Current settings (helper ReadSettings) - the starting values of a reconfigure. }
+  Existing, ExistingAccount: String;
+  { Host name for the HTTPS address shown at the end (FQDN when the setup made the certificate). }
+  HttpsHost: String;
 
 function LogonUser(lpszUsername, lpszDomain, lpszPassword: String; dwLogonType, dwLogonProvider: Integer; var phToken: THandle): Boolean;
   external 'LogonUserW@advapi32.dll stdcall';
@@ -281,12 +303,43 @@ begin
   Result := Trim(Result);
 end;
 
+{ Value from the current settings when there is one, else Default. }
+function Current(Key, Default: String): String;
+begin
+  if (Pos('SETTINGS=1', Existing) > 0) and (Pos(Key + '=', Existing) > 0) then Result := ValueOf(Existing, Key)
+  else Result := Default;
+end;
+
+{ Wizard choice for a Windows service account name (LocalSystem, NT AUTHORITY\LocalService, ...). }
+function AccountChoice(StartName: String): String;
+begin
+  if CompareText(StartName, 'LocalSystem') = 0 then Result := 'LocalSystem'
+  else if CompareText(StartName, 'NT AUTHORITY\LocalService') = 0 then Result := 'LocalService'
+  else if CompareText(StartName, 'NT AUTHORITY\NetworkService') = 0 then Result := 'NetworkService'
+  else Result := StartName;
+end;
+
+{ Empty or SELFSIGNED: the setup creates (or reuses) a self-signed certificate. }
+function WantsSelfSigned(Thumbprint: String): Boolean;
+begin
+  Result := (Trim(Thumbprint) = '') or (CompareText(Trim(Thumbprint), 'SELFSIGNED') = 0);
+end;
+
 procedure InitializeWizard();
 var
   AccountParam, Output, AccountHint: String;
 begin
   Upgrade := ServiceExists() and FileExists(MachineSettings());
   Reconfigure := Param('RECONFIGURE', '0') = '1';
+
+  { A reconfigure starts from the current settings: a parameter or field that is not changed keeps its value. }
+  Existing := '';
+  ExistingAccount := '';
+  if Upgrade then
+  begin
+    if Helper('ReadSettings', '', Output) = 0 then Existing := Output;
+    ExistingAccount := Current('ACCOUNT', '');
+  end;
 
   { RIS 4.x on this server: its schedule (found through the service and its configuration) and its service account. }
   Schedule4x := '';
@@ -311,14 +364,11 @@ begin
   CredentialsPage.Add(CustomMessage('Password'), True);
 
   AccountParam := Param('ACCOUNT', '');
-  if AccountParam = '' then
-  begin
-    { Same account as the 4.x service: it already has access to the integration folders. }
-    if CompareText(Account4x, 'NT AUTHORITY\LocalService') = 0 then AccountParam := 'LocalService'
-    else if CompareText(Account4x, 'NT AUTHORITY\NetworkService') = 0 then AccountParam := 'NetworkService'
-    else if Account4x <> '' then AccountParam := Account4x
-    else AccountParam := 'LocalService';
-  end;
+  { The account the service runs as now; on a new install the account of the 4.x service (it already has access to the
+    integration folders). }
+  if AccountParam = '' then AccountParam := AccountChoice(ExistingAccount);
+  if AccountParam = '' then AccountParam := AccountChoice(Account4x);
+  if AccountParam = '' then AccountParam := 'LocalService';
   if CompareText(AccountParam, 'LocalSystem') = 0 then AccountPage.SelectedValueIndex := 0
   else if CompareText(AccountParam, 'LocalService') = 0 then AccountPage.SelectedValueIndex := 1
   else if CompareText(AccountParam, 'NetworkService') = 0 then AccountPage.SelectedValueIndex := 2
@@ -335,22 +385,25 @@ begin
   NetworkPage.Add(CustomMessage('Certificate'), False);
   NetworkPage.Add(CustomMessage('Admins'), False);
   NetworkPage.Add(CustomMessage('Operators'), False);
-  NetworkPage.Values[0] := Param('HTTPPORT', '5080');
-  NetworkPage.Values[1] := Param('HTTPSPORT', '');
-  NetworkPage.Values[2] := Param('CERT', '');
+  NetworkPage.Values[0] := Param('HTTPPORT', Current('HTTPPORT', '5080'));
+  NetworkPage.Values[1] := Param('HTTPSPORT', Current('HTTPSPORT', ''));
+  { The current certificate stays; with none (HTTPS off until now) an empty field means a self-signed one. }
+  NetworkPage.Values[2] := Param('CERT', Current('CERT', ''));
   { S-1-5-32-544 = BUILTIN\Administrators on every Windows language. On the server itself UAC hands the browser a token in
     which Administrators is "deny only", so the installing user is added by name: otherwise nobody can log in locally. }
-  NetworkPage.Values[3] := Param('ADMINS', 'S-1-5-32-544;' + InstallingUser());
-  NetworkPage.Values[4] := Param('OPERATORS', '');
+  NetworkPage.Values[3] := Param('ADMINS', Current('ADMINS', 'S-1-5-32-544;' + InstallingUser()));
+  NetworkPage.Values[4] := Param('OPERATORS', Current('OPERATORS', ''));
 
   ImportPage := CreateInputOptionPage(NetworkPage.ID, CustomMessage('ImportCaption'), CustomMessage('ImportDescription'), Schedule4x, False, False);
   ImportPage.Add(CustomMessage('ImportOption'));
   ImportPage.Values[0] := Param('IMPORT4X', '1') = '1';
 end;
 
+{ New install, /RECONFIGURE=1, or an upgrade with the wizard: the settings pages are shown (starting from the current values)
+  and written. A silent upgrade without /RECONFIGURE=1 keeps the settings as they are. }
 function Configure(): Boolean;
 begin
-  Result := (not Upgrade) or Reconfigure;
+  Result := (not Upgrade) or Reconfigure or (not WizardSilent());
 end;
 
 function ShouldSkipPage(PageID: Integer): Boolean;
@@ -371,8 +424,10 @@ begin
   if CurPageID = CredentialsPage.ID then
   begin
     Account := Trim(CredentialsPage.Values[0]);
-    { gMSA: no password to check }
-    if (Account <> '') and (Copy(Account, Length(Account), 1) <> '$') then
+    { gMSA: no password to check. The account the service already runs as, without a new password: the stored password stays
+      (sc config without password=). }
+    if (Account <> '') and (Copy(Account, Length(Account), 1) <> '$') and
+       not ((CredentialsPage.Values[1] = '') and (CompareText(Account, ExistingAccount) = 0)) then
     begin
       Position := Pos('\', Account);
       Domain := Copy(Account, 1, Position - 1);
@@ -393,14 +448,9 @@ begin
       SuppressibleMsgBox(CustomMessage('InvalidPort'), mbError, MB_OK, IDOK);
       Result := False;
     end
-    else if Trim(NetworkPage.Values[1]) <> '' then
+    else if (Trim(NetworkPage.Values[1]) <> '') and not WantsSelfSigned(NetworkPage.Values[2]) then
     begin
-      if Trim(NetworkPage.Values[2]) = '' then
-      begin
-        SuppressibleMsgBox(CustomMessage('CertificateRequired'), mbError, MB_OK, IDOK);
-        Result := False;
-      end
-      else if Helper('TestCertificate', '-Thumbprint "' + Trim(NetworkPage.Values[2]) + '"', Output) <> 0 then
+      if Helper('TestCertificate', '-Thumbprint "' + Trim(NetworkPage.Values[2]) + '"', Output) <> 0 then
       begin
         SuppressibleMsgBox(FmtMessage(CustomMessage('CertificateInvalid'), [Output]), mbError, MB_OK, IDOK);
         Result := False;
@@ -462,7 +512,7 @@ end;
 
 procedure WriteMachineSettings();
 var
-  Json: String;
+  Json, Backup, Output: String;
   Lines: TArrayOfString;
 begin
   Json := '{' + #13#10 +
@@ -474,11 +524,23 @@ begin
     '    "Security": { "Roles": { "Admin": ' + JsonList(NetworkPage.Values[3]) + ', "Operator": ' + JsonList(NetworkPage.Values[4]) + ' } }' + #13#10 +
     '  }' + #13#10 + '}' + #13#10;
   ForceDirectories(DataDir());
-  if FileExists(MachineSettings()) then
-    FileCopy(MachineSettings(), MachineSettings() + '.' + GetDateTimeString('yyyymmdd-hhnnss', '-', '-') + '.bak', False);
   { UTF-8: group names may contain non-ASCII characters (e.g. Polish) }
   Lines := [Json];
-  SaveStringsToUTF8File(MachineSettings(), Lines, False);
+  if not FileExists(MachineSettings()) then
+  begin
+    SaveStringsToUTF8File(MachineSettings(), Lines, False);
+    Exit;
+  end;
+  { Existing file: only the setup's own values change (address, HTTPS, Admin and Operator roles); everything else added by
+    hand (other roles, health checks, ...) stays. The previous file is kept as .bak. }
+  Backup := MachineSettings() + '.' + GetDateTimeString('yyyymmdd-hhnnss', '-', '-') + '.bak';
+  FileCopy(MachineSettings(), Backup, False);
+  SaveStringsToUTF8File(ExpandConstant('{tmp}\ris5-settings.json'), Lines, False);
+  if Helper('MergeSettings', '-Path "' + ExpandConstant('{tmp}\ris5-settings.json') + '" -Target "' + MachineSettings() + '"', Output) <> 0 then
+  begin
+    SaveStringsToUTF8File(MachineSettings(), Lines, False);
+    ResultText := ResultText + #13#10 + FmtMessage(CustomMessage('MergeFailed'), [Output, Backup]);
+  end;
 end;
 
 { HTTP port from the existing machine settings ("Urls": "http://localhost:NNNN"), for upgrades that keep the settings. }
@@ -566,14 +628,58 @@ begin
     ResultText := FmtMessage(CustomMessage('ServiceNotResponding'), [DataDir() + '\logs']) + ResultText;
 end;
 
+{ Self-signed certificate for HTTPS (made once, reused on later runs); its thumbprint goes into the settings. Without one
+  HTTPS is turned off, so the service still starts. }
+procedure CreateSelfSigned();
+var
+  Output: String;
+begin
+  if (Helper('CreateCertificate', '-Path "' + DataDir() + '\https"', Output) = 0) and (ValueOf(Output, 'THUMBPRINT') <> '') then
+  begin
+    NetworkPage.Values[2] := ValueOf(Output, 'THUMBPRINT');
+    HttpsHost := ValueOf(Output, 'FQDN');
+    ResultText := ResultText + #13#10 + FmtMessage(CustomMessage('SelfSignedCreated'), [ValueOf(Output, 'CER')]);
+  end
+  else
+  begin
+    NetworkPage.Values[1] := '';
+    NetworkPage.Values[2] := '';
+    ResultText := ResultText + #13#10 + FmtMessage(CustomMessage('SelfSignedFailed'), [Output]);
+  end;
+end;
+
+{ Edge/Chrome policy AuthServerAllowlist without localhost: the browser asks for a password on http://localhost. Asks to add
+  it (silent installs: /ADDLOCALHOST=1 adds it, otherwise it is only reported). }
+procedure CheckBrowserSignIn();
+var
+  Output, Ignored: String;
+  AddIt: Boolean;
+begin
+  if Helper('CheckSignIn', '', Output) <> 2 then Exit;
+  if WizardSilent() then AddIt := Param('ADDLOCALHOST', '0') = '1'
+  else AddIt := MsgBox(FmtMessage(CustomMessage('SignInAsk'), [Output]), mbConfirmation, MB_YESNO) = IDYES;
+  if AddIt and (Helper('CheckSignIn', '-Fix', Ignored) = 0) then
+    ResultText := ResultText + #13#10#13#10 + CustomMessage('SignInFixed')
+  else
+    ResultText := ResultText + #13#10#13#10 + CustomMessage('SignInMissing');
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
   begin
-    if Configure() then WriteMachineSettings()
+    HttpsHost := GetComputerNameString();
+    if Configure() then
+    begin
+      if (Trim(NetworkPage.Values[1]) <> '') and WantsSelfSigned(NetworkPage.Values[2]) then CreateSelfSigned();
+      WriteMachineSettings();
+    end
     else ResultText := #13#10 + FmtMessage(CustomMessage('KeepSettings'), [MachineSettings()]);
     if (not Upgrade) and FileExists(Schedule4x) and ImportPage.Values[0] then Import4x();
     InstallService();
+    if Configure() and (Trim(NetworkPage.Values[1]) <> '') then
+      ResultText := ResultText + #13#10 + FmtMessage(CustomMessage('HttpsAddress'), ['https://' + HttpsHost + ':' + Trim(NetworkPage.Values[1]) + '/']);
+    CheckBrowserSignIn();
   end;
 end;
 
