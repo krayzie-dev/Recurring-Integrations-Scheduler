@@ -43,7 +43,7 @@ Niczym – to jeden stan zapisany w konfiguracji zadania. Przycisk na liście, p
 Domyślnie 30 dni (nieudane – 90 dni), maksymalnie 1000 uruchomień na zadanie. Zmienisz to w `Ris:Retention` – patrz [Utrzymanie](07-maintenance.md).
 
 ### Jak uzyskać dostęp z innego komputera?
-Włącz HTTPS w instalatorze (`/RECONFIGURE=1 /HTTPSPORT=5443 /CERT=<odcisk>`) i otwórz `https://<serwer>:5443`. HTTP działa tylko lokalnie na serwerze.
+Włącz HTTPS w instalatorze (`/RECONFIGURE=1 /HTTPSPORT=5443 /CERT=<odcisk>`) i otwórz `https://<serwer>:5443`. HTTP działa tylko lokalnie na serwerze. Jeśli przeglądarka pyta o login i hasło – [Przeglądarka pyta o login i hasło](08-troubleshooting.md#signin-prompt).
 
 ### Jak dodać nowego operatora?
 *Dostęp* → rola **Operator** → wpisz użytkownika lub (lepiej) grupę AD → **Dodaj**. Działa od następnego odświeżenia strony, bez restartu. Najprościej zarządzać dostępem przez członkostwo w grupach AD – patrz [Role i uprawnienia](02-installation.md#roles).

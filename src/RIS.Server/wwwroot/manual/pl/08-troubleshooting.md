@@ -26,10 +26,45 @@
 | `RIS-CFG-003` / *Sprawdź dostęp* nie przechodzi dla `\\serwer\…` | Konto usługi nie ma dostępu do udziału – konta wbudowane (LocalService) nie mają dostępu sieciowego. Użyj konta domenowego lub gMSA. |
 | `RIS-CFG-001` przy starcie, „klucz nie do odczytania” | Brak lub inne `keys\` (np. po przeniesieniu bazy na inny serwer) – ustaw sekrety ponownie. |
 | Strona „Brak dostępu” | Twoje konto nie ma roli. Admin dodaje je (lub jego grupę) na stronie *Dostęp*; gdy nikt nie ma roli Admin – `ris access add Admin "DOMENA\konto"` na serwerze. Po dodaniu do nowej grupy AD wyloguj się z Windows i zaloguj ponownie. Na samym serwerze grupa Administratorzy nie wystarcza (UAC). |
+| Przeglądarka pyta o login i hasło | Przeglądarka nie wysyła konta Windows pod ten adres – zobacz [Przeglądarka pyta o login i hasło](#signin-prompt). |
 | Okno „Utracono połączenie z serwerem RIS” | Usługa była restartowana (np. aktualizacja). Strona przeładuje się sama po starcie usługi. |
 | Instalator: „Certificate not found in LocalMachine\My” | Odcisk wpisany ze spacjami lub z innego magazynu – certyfikat musi być w *Komputer lokalny → Osobisty* i mieć klucz prywatny. |
 | Wpisy dziennika zdarzeń są w logu *Application* | Po aktualizacji Windows przenosi źródło do logu RIS5 dopiero po restarcie komputera. |
 | Instalator z PowerShella: `ParserError` przy `/VERYSILENT` | Dwa polecenia wklejone w jednej linii; uruchom je osobno. |
+
+## Przeglądarka pyta o login i hasło {#signin-prompt}
+
+RIS loguje kontem Windows, ale to **przeglądarka** decyduje, czy wyśle je sama, czy pokaże okno logowania. Edge i Chrome wysyłają konto bez pytania tylko pod adresy ze strefy *Intranet lokalny*: `localhost` i krótkie nazwy (`http://serwer`). Pełna nazwa z kropkami (`https://serwer.domena.local`) albo adres IP kończy się oknem logowania. Wpisanie `DOMENA\login` i hasła działa, ale można to ustawić na stałe.
+
+**Najpierw sprawdź, czy to przeglądarka.** Na komputerze z przeglądarką, w wierszu poleceń (adres jak w przeglądarce):
+
+```
+powershell -NoProfile -Command "try { (Invoke-WebRequest http://localhost:5080/api/v1/jobs -UseDefaultCredentials -UseBasicParsing).StatusCode } catch { $_.Exception.Response.StatusCode.value__ }"
+```
+
+- `200` lub `403` – logowanie Windows działa (403 = konto bez roli w RIS), winne są ustawienia przeglądarki – czytaj dalej.
+- `401` – Windows nie loguje się do usługi: konto lokalne zamiast domenowego, komputer spoza domeny albo zablokowany NTLM (przy `localhost` Kerberos nie działa, potrzebny jest NTLM).
+
+**Zasada `AuthServerAllowlist`.** Sprawdź, czy jest ustawiona:
+
+```
+reg query "HKLM\SOFTWARE\Policies\Microsoft\Edge" /v AuthServerAllowlist
+```
+
+Ta zasada **zastępuje** regułę strefy Intranet: gdy jest ustawiona (przez GPO albo ręcznie), przeglądarka loguje automatycznie *tylko* pod adresy z listy – także `localhost` musi na niej być. Ustaw pełną listę adresów RIS, oddzielonych przecinkami (wiersz poleceń jako administrator):
+
+```
+reg add "HKLM\SOFTWARE\Policies\Microsoft\Edge" /v AuthServerAllowlist /t REG_SZ /d "localhost,serwer.domena.local" /f
+```
+
+Albo usuń błędny wpis, by wrócić do reguły strefy Intranet: `reg delete "HKLM\SOFTWARE\Policies\Microsoft\Edge" /v AuthServerAllowlist /f`.
+
+Potem zamknij **wszystkie** okna przeglądarki (także działającej w tle), otwórz `edge://policy`, kliknij *Załaduj ponownie zasady* i sprawdź wartość. Chrome ma tę samą zasadę w `HKLM\SOFTWARE\Policies\Google\Chrome`.
+
+- Wpis w `HKLM` działa dla **wszystkich użytkowników** tego komputera; wpis w `HKCU` – tylko dla bieżącego użytkownika.
+- Jeśli zasada pochodzi z GPO domeny, ręczna zmiana zostanie nadpisana przy następnym odświeżeniu zasad – poproś administratorów AD o dopisanie adresu RIS w GPO (*Microsoft Edge → Uwierzytelnianie HTTP*).
+- Bez zasad: dodaj adres w *Opcje internetowe* (`inetcpl.cpl`) → *Zabezpieczenia → Intranet lokalny → Witryny → Zaawansowane*. Na Windows Server włączona *Konfiguracja zwiększonych zabezpieczeń IE* zmienia strefy – zasada `AuthServerAllowlist` działa niezależnie od niej.
+- Firefox: w `about:config` wpisz adres w `network.negotiate-auth.trusted-uris` i `network.automatic-ntlm-auth.trusted-uris`.
 
 ## Kody błędów
 

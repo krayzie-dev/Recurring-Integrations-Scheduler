@@ -26,10 +26,45 @@
 | `RIS-CFG-003` / *Check access* fails for `\\server\…` | The service account has no access to the share – built-in accounts (LocalService) have no network access. Use a domain account or gMSA. |
 | `RIS-CFG-001` at startup, "key not found" | `keys\` missing or different (e.g. database moved to another server) – set the secrets again. |
 | "No access" page | Your account has no role. An Admin adds it (or its group) on the *Access* page; when nobody has the Admin role – `ris access add Admin "DOMAIN\account"` on the server. After being added to a new AD group, sign out of Windows and in again. On the server itself the Administrators group is not enough (UAC). |
+| The browser asks for a user name and password | The browser does not send the Windows account to this address – see [The browser asks for a user name and password](#signin-prompt). |
 | "Lost connection to the RIS server" dialog | The service was restarted (e.g. upgrade). The page reloads by itself once the service is up. |
 | Installer: "Certificate not found in LocalMachine\My" | Thumbprint typed with spaces or from another store – the certificate must be in *Local Computer → Personal* and have a private key. |
 | Event log entries appear in *Application* | After an upgrade Windows moves the source to the RIS5 log only after a computer restart. |
 | Installer from PowerShell: `ParserError` at `/VERYSILENT` | Two commands pasted on one line; run them separately. |
+
+## The browser asks for a user name and password {#signin-prompt}
+
+RIS signs you in with your Windows account, but the **browser** decides whether to send it by itself or to show a sign-in dialog. Edge and Chrome send the account silently only to addresses in the *Local intranet* zone: `localhost` and short names (`http://server`). A full name with dots (`https://server.domain.local`) or an IP address ends in a sign-in dialog. Typing `DOMAIN\user` and the password works, but this can be set up once.
+
+**First check that it is the browser.** On the computer with the browser, in a command prompt (address as in the browser):
+
+```
+powershell -NoProfile -Command "try { (Invoke-WebRequest http://localhost:5080/api/v1/jobs -UseDefaultCredentials -UseBasicParsing).StatusCode } catch { $_.Exception.Response.StatusCode.value__ }"
+```
+
+- `200` or `403` – Windows sign-in works (403 = account without a role in RIS); the browser settings are to blame – read on.
+- `401` – Windows cannot sign in to the service: a local account instead of a domain one, a computer outside the domain, or NTLM blocked (Kerberos does not work for `localhost`, NTLM is needed).
+
+**The `AuthServerAllowlist` policy.** Check whether it is set:
+
+```
+reg query "HKLM\SOFTWARE\Policies\Microsoft\Edge" /v AuthServerAllowlist
+```
+
+This policy **replaces** the intranet zone rule: when it is set (by GPO or by hand), the browser signs in silently *only* to the addresses on the list – `localhost` has to be on it too. Set the full list of RIS addresses, separated by commas (command prompt as administrator):
+
+```
+reg add "HKLM\SOFTWARE\Policies\Microsoft\Edge" /v AuthServerAllowlist /t REG_SZ /d "localhost,server.domain.local" /f
+```
+
+Or delete a wrong entry to go back to the intranet zone rule: `reg delete "HKLM\SOFTWARE\Policies\Microsoft\Edge" /v AuthServerAllowlist /f`.
+
+Then close **all** browser windows (including one running in the background), open `edge://policy`, click *Reload policies* and check the value. Chrome has the same policy in `HKLM\SOFTWARE\Policies\Google\Chrome`.
+
+- An entry in `HKLM` applies to **all users** of the computer; an entry in `HKCU` only to the current user.
+- If the policy comes from a domain GPO, a manual change is overwritten at the next policy refresh – ask the AD administrators to add the RIS address in the GPO (*Microsoft Edge → HTTP authentication*).
+- Without policies: add the address in *Internet Options* (`inetcpl.cpl`) → *Security → Local intranet → Sites → Advanced*. On Windows Server, *IE Enhanced Security Configuration* changes the zones – the `AuthServerAllowlist` policy works regardless of it.
+- Firefox: in `about:config` add the address to `network.negotiate-auth.trusted-uris` and `network.automatic-ntlm-auth.trusted-uris`.
 
 ## Error codes
 
